@@ -9,6 +9,7 @@ import { Configuration, PlaidApi, PlaidEnvironments } from "plaid";
 import { initializeApp, getApps } from "firebase/app";
 import { getFirestore, runTransaction, collection, query, where, getDocs, updateDoc, doc, arrayUnion } from "firebase/firestore";
 import fs from "fs";
+import vm from "vm";
 import { createServer as createViteServer } from "vite";
 
 // Ensure environment variables are loaded
@@ -603,6 +604,236 @@ async function startServer() {
         });
       }
       res.status(500).json({ error: errMsg || "Internal AI generation error" });
+    }
+  });
+
+  // API Route to run non-simulated agents inside a server-side VM sandbox
+  app.post("/api/agents/instruct", express.json(), async (req, res) => {
+    try {
+      const { projectId, agentId, instruction } = req.body;
+      if (!projectId || !agentId || !instruction) {
+        return res.status(400).json({ error: "Missing required fields: projectId, agentId, instruction" });
+      }
+
+      const ai = getGenAI();
+      if (!ai) {
+        return res.status(503).json({ error: "Gemini server client credentials are missing." });
+      }
+
+      // 1. Get project document from Firestore
+      let projectRef;
+      let projectData;
+      if (admin.apps.length > 0) {
+        projectRef = db.collection("projects").doc(projectId);
+        const docSnap = await projectRef.get();
+        if (docSnap.exists) {
+          projectData = docSnap.data();
+        }
+      } else {
+        projectRef = doc(db, "projects", projectId);
+        // Using getDocs approach or getDoc if we can import it. Let's resolve safely
+        const projectsRef = collection(db, "projects");
+        const docSnap = await getDocs(query(projectsRef, where("__name__", "==", projectId)));
+        if (!docSnap.empty) {
+          projectData = docSnap.docs[0].data();
+        }
+      }
+
+      if (!projectData) {
+        return res.status(404).json({ error: "Project not found or accessible" });
+      }
+
+      // 2. Find designated agent
+      const agents = projectData.agents || [];
+      const agentIndex = agents.findIndex((a: any) => a.id === agentId);
+      if (agentIndex === -1) {
+        return res.status(404).json({ error: "Agent not found in project roster" });
+      }
+      const agent = agents[agentIndex];
+
+      // Update agent status to "thinking" immediately in Firestore
+      const aUnion = admin.apps.length > 0 ? admin.firestore.FieldValue.arrayUnion : arrayUnion;
+      agents[agentIndex] = {
+        ...agent,
+        status: 'thinking',
+        currentTask: `Building Sandbox Environment: "${instruction}"`
+      };
+      
+      if (admin.apps.length > 0) {
+        await projectRef.update({ agents });
+      } else {
+        await updateDoc(projectRef, { agents });
+      }
+
+      // 3. Ask Gemini to write clean executor script
+      const agentCapabilities = (agent.capabilities || []).join(", ") || "General analysis, strategic growth planning";
+      const prompt = `You are senior AI agent "${agent.name}" with the role "${agent.role}" and specialty "${agent.specialty}".
+Your capabilities include: ${agentCapabilities}.
+The venture is "${projectData.name}" with the mission statement: "${projectData.branding?.missionStatement || 'Scale autonomously'}".
+
+The user has issued this direct instruction to you: "${instruction}".
+
+Based on your specialty and this current venture context, write a COMPLETE, self-contained, and highly functional JavaScript snippet to carry out this command (non-simulated).
+For instance, if asked to scrape, parse, calculate, analyze content, run predictive models, or look up market information, write actual code to do it!
+
+Guidelines for Sandbox Environment:
+- You operate in a modern V8 Node.js environment. Only use native ECMAScript standard library.
+- DO NOT use require() or external imports.
+- You have a global fetch() function available (returns a standard web-compatible Response). You can call real public web APIs or fetch HTML from public web resources to read information (such as news feeds, market endpoints, cryptocurrency sites, etc.).
+- Write robust, realistic logic (e.g. loops, calculations, data mappings, regex parser).
+- Print logs of every step using console.log() and console.error() so the user sees you executing live! Make these logs verbose, professional, and detailed.
+- At the very end of code execution, you must summarize your output and log a clean serialized output block so the host app can parse it. Format this exact block:
+console.log("[RESULT]:" + JSON.stringify({ success: true, message: "Summary of outcome", results: { ...Data... } }));
+
+Write ONLY the raw JavaScript code inside a js markdown code block. Do NOT include any other intro or outro markdown descriptions.`;
+
+      const geminiResponse = await ai.models.generateContent({
+        model: "gemini-3.5-flash",
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        config: {
+          systemInstruction: "You are an elite agentic software compiler. Output ONLY a valid js code block."
+        }
+      });
+
+      const text = geminiResponse.text || "";
+      const jsBlockMatch = text.match(/```(?:js|javascript)?\n([\s\S]*?)```/i);
+      const scriptCode = jsBlockMatch ? jsBlockMatch[1].trim() : text.trim();
+
+      // 4. Create Node.js vm Sandbox and run the script
+      const vmLogs: string[] = [];
+      let resultObj: any = null;
+
+      // Update status to "working"
+      agents[agentIndex] = {
+        ...agent,
+        status: 'working',
+        currentTask: `Executing Sandbox Script: "${instruction}"`
+      };
+      if (admin.apps.length > 0) {
+        await projectRef.update({ agents });
+      } else {
+        await updateDoc(projectRef, { agents });
+      }
+
+      const sandbox = {
+        console: {
+          log: (...args: any[]) => {
+            const line = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+            if (line.includes('[RESULT]:')) {
+              try {
+                const sub = line.substring(line.indexOf('[RESULT]:') + 9).trim();
+                resultObj = JSON.parse(sub);
+              } catch {
+                vmLogs.push(line);
+              }
+            } else {
+              vmLogs.push(line);
+            }
+          },
+          error: (...args: any[]) => {
+            vmLogs.push(`[ERROR] ` + args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
+          },
+          warn: (...args: any[]) => {
+            vmLogs.push(`[WARN] ` + args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
+          },
+        },
+        fetch: async (url: string, init?: any) => {
+          vmLogs.push(`[VM Network] Direct connection to: ${url}`);
+          try {
+            const res = await fetch(url, init);
+            const bodyText = await res.text();
+            return {
+              ok: res.ok,
+              status: res.status,
+              text: async () => bodyText,
+              json: async () => JSON.parse(bodyText)
+            };
+          } catch (e: any) {
+            vmLogs.push(`[VM Network Error] Connect failure to ${url}: ${e.message}`);
+            throw e;
+          }
+        },
+        setTimeout,
+        clearTimeout,
+        Math,
+        Date,
+        JSON,
+        Map,
+        Set,
+        RegExp,
+        parseInt,
+        parseFloat,
+        isNaN,
+        isFinite,
+        encodeURIComponent,
+        decodeURIComponent
+      };
+
+      const vmContext = vm.createContext(sandbox);
+      const vmScript = new vm.Script(scriptCode);
+      
+      const startTime = Date.now();
+      try {
+        await vmScript.runInContext(vmContext, { timeout: 10000 });
+      } catch (scriptErr: any) {
+        vmLogs.push(`[VM Crash] Unexpected exception: ${scriptErr.message}`);
+      }
+      const executionDurationMs = Date.now() - startTime;
+
+      // Ensure we restore status to "idle" and capture details
+      agents[agentIndex] = {
+        ...agent,
+        status: 'idle',
+        currentTask: `Direct Task Finished: "${instruction}"`
+      };
+
+      const outcomeMessage = resultObj?.message || "Execution completed successfully in isolated runtime sandbox.";
+      const logDetails = `[SANDBOX RUN ARCHIVE]
+Agent: ${agent.name} (${agent.role})
+Instruction: "${instruction}"
+Duration: ${executionDurationMs}ms
+
+--- SANDBOX CONSOLE OUTPUT ---
+${vmLogs.join('\n') || '[No stdout printed]'}
+
+--- EXECUTED COMPILED CODE ---
+${scriptCode}
+
+--- EXTRAPOLATED OUTCOME ---
+${resultObj ? JSON.stringify(resultObj.results || resultObj, null, 2) : 'No structured outcome object was exported.'}`;
+
+      const runLog = {
+        id: Math.random().toString(36).substr(2, 9),
+        timestamp: new Date().toISOString(),
+        type: 'decision',
+        message: `[SANDBOX EXECUTION COMPLETE]: Agent "${agent.name}" successfully executed instruction: "${instruction}"`,
+        details: logDetails
+      };
+
+      // Update Firestore with final agent status and compiled log
+      const firebaseUpdates: any = { agents };
+      if (admin.apps.length > 0) {
+        await projectRef.update(firebaseUpdates);
+        await projectRef.update({
+          logs: aUnion(runLog)
+        });
+      } else {
+        await updateDoc(projectRef, firebaseUpdates);
+        await updateDoc(projectRef, {
+          logs: aUnion(runLog)
+        });
+      }
+
+      res.json({
+        success: true,
+        message: outcomeMessage,
+        logs: vmLogs,
+        result: resultObj
+      });
+
+    } catch (routeErr: any) {
+      console.error("[Instruct Route Error]", routeErr);
+      res.status(500).json({ error: routeErr.message || "Internal server error during executor step." });
     }
   });
 

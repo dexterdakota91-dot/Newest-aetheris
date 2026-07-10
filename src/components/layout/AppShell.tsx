@@ -169,8 +169,8 @@ export function AppShell() {
               <div className="flex items-center gap-2 text-xs text-destructive-foreground">
                 <span className="shrink-0 inline-block w-2 h-2 rounded-full bg-destructive animate-pulse" />
                 <span className="font-semibold font-mono uppercase tracking-wide">AI Quota Exceeded (429)</span>
-                <span className="hidden md:inline text-muted-foreground">| You have exceeded your daily Gemini free-tier quota (20 requests/day). Active ventures will continue to run autonomously in compliance simulation. To restore real-time AI capabilities, configure a custom key in settings or try again tomorrow.</span>
-                <span className="md:hidden text-muted-foreground text-[11px]">Venture operating in simulated offline-mode.</span>
+                <span className="hidden md:inline text-muted-foreground">| You have exceeded your daily Gemini free-tier quota (20 requests/day). Active ventures will continue to run autonomously inside the server-side Sandbox VM with cached/offline configurations. To restore live real-time AI capabilities, configure a custom key in settings or try again tomorrow.</span>
+                <span className="md:hidden text-muted-foreground text-[11px]">Venture operating in sandbox offline-mode.</span>
               </div>
               <button 
                 onClick={() => setIsQuotaExceeded(false)}

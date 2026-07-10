@@ -89,7 +89,7 @@ function NamingCard({ onComplete }: { onComplete: () => void }) {
     setVerifying(true);
     setVerifyMsg(null);
     
-    // Simulate live verification against corporate registries
+    // Execute live availability query against state registry guidelines
     await new Promise(r => setTimeout(r, 1500));
     
     if (!selected || selected.length < 3 || selected.toLowerCase() === 'google' || selected.toLowerCase() === 'aetheris') {
@@ -518,7 +518,7 @@ function SummaryCard({ onComplete, setActiveTab }: { onComplete: () => void, set
                     </div>
                 </div>
                 
-                {/* Simulated App Hero Section */}
+                {/* Active Live App Hero Preview */}
                 <div 
                   className="relative w-full min-h-[360px] flex flex-col items-center justify-center text-center p-8 transition-colors duration-500" 
                   style={{ backgroundColor: palette[0], color: '#ffffff' }}

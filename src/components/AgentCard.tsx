@@ -92,60 +92,63 @@ export function AgentCard({ agent, projectId }: { agent: Agent, projectId: strin
     setTimeout(() => setIsSaving(false), 1000);
   };
 
+  const executeSandboxTask = async (instruction: string) => {
+    try {
+      updateAgent(projectId, agent.id, { 
+        status: 'thinking', 
+        currentTask: `Building Sandbox Environment: "${instruction}"...` 
+      });
+
+      const resp = await fetch("/api/agents/instruct", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          agentId: agent.id,
+          instruction
+        })
+      });
+
+      if (!resp.ok) {
+        throw new Error(await resp.text());
+      }
+      
+      const resData = await resp.json();
+      console.log("[Sandbox Execute Success]", resData);
+
+      // Restore status
+      updateAgent(projectId, agent.id, {
+        status: 'idle',
+        currentTask: `Task completed: "${instruction}"`
+      });
+    } catch (err: any) {
+      console.error("[Sandbox Execute Error]", err);
+      updateAgent(projectId, agent.id, {
+        status: 'waiting-for-input',
+        currentTask: `Sandbox Failure: ${err.message || 'Check terminal logs'}`
+      });
+    }
+  };
+
   const handleResolveInput = () => {
     if (!userResponse.trim()) return;
-    
-    // Simulate updating the agent back to working after receiving user input
-    updateAgent(projectId, agent.id, { 
-      status: 'thinking', 
-      currentTask: 'Processing user feedback...' 
-    });
-    
+    const submitted = userResponse;
     setUserResponse('');
-
-    setTimeout(() => {
-      updateAgent(projectId, agent.id, { 
-        status: 'working', 
-        currentTask: 'Executing on user instructions' 
-      });
-    }, 2000);
+    executeSandboxTask(submitted);
   };
 
   const handleResolveCardInput = () => {
     if (!cardResponse.trim()) return;
-    
-    updateAgent(projectId, agent.id, { 
-      status: 'thinking', 
-      currentTask: 'Processing user feedback...' 
-    });
-    
+    const submitted = cardResponse;
     setCardResponse('');
-
-    setTimeout(() => {
-      updateAgent(projectId, agent.id, { 
-        status: 'working', 
-        currentTask: 'Executing on user instructions' 
-      });
-    }, 2000);
+    executeSandboxTask(submitted);
   };
 
   const handleDirectCardInstruction = () => {
     if (!cardResponse.trim()) return;
-
-    updateAgent(projectId, agent.id, { 
-      status: 'thinking', 
-      currentTask: `Analyzing direct instruction: "${cardResponse}"...` 
-    });
-    
-    const submittedTask = cardResponse;
+    const submitted = cardResponse;
     setCardResponse('');
-
-    setTimeout(() => {
-      updateAgent(projectId, agent.id, { 
-        status: 'working', 
-        currentTask: `Executing: "${submittedTask}"` 
-      });
-    }, 2500);
+    executeSandboxTask(submitted);
   };
   
   const handleDebugModeChange = (checked: boolean) => {
